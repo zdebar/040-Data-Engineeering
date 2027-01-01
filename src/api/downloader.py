@@ -146,8 +146,16 @@ def store_snapshot(
     else:
         extension = file_extension if file_extension.startswith(".") else f".{file_extension}"
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        filename = f"{safe_name(name)}_{timestamp}_{response_hash[:12]}{extension}"
+        filename_stem = (
+            f"{safe_name(name)}_{timestamp}_{selection_key[:12]}_"
+            f"{response_hash[:12]}"
+        )
+        filename = f"{filename_stem}{extension}"
         snapshot_path = raw_dir / filename
+        suffix = 1
+        while snapshot_path.exists():
+            snapshot_path = raw_dir / f"{filename_stem}_{suffix}{extension}"
+            suffix += 1
         with snapshot_path.open("xb") as raw_file:
             raw_file.write(response.content)
         status = "downloaded"

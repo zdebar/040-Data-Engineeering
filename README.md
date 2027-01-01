@@ -58,6 +58,14 @@ Save the JSON example as a file such as `config/my_api_request.json` and replace
 
 Both download paths use the Python standard library only.
 
+## Tests
+
+Tests cover module behavior with temporary files and mocked HTTP responses. They do not call the live API or change project data files.
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
 ## Data source and API documentation
 
 - [DataStat](https://data.csu.gov.cz/)
