@@ -12,15 +12,15 @@ A small Python project demonstrating API extraction, immutable raw storage, dupl
 - `data/raw/` stores untouched API responses and a JSON Lines manifest.
 - `data/processed/` stores filtered files for analysis.
 
-## Download the Czech Statistical Office selection
+## Download the complete Czech Statistical Office dataset
 
 ```powershell
-python src/sources/csu_datastat.py --config config/csu_cen0402.json --property-type flats --from-year 2019 --to-year 2025 --size-group total
+python src/sources/csu_datastat.py --config config/csu_cen0402.json
 ```
 
-The adapter sends a filtered POST request to the DataStat API. It saves the response bytes unchanged under `data/raw/CEN0402/`. The manifest records the request, selected filters, UTC download time, response metadata, and SHA-256 hash. If the same selection returns identical bytes, the existing raw file is reused and the check is recorded in the manifest.
+The adapter sends a GET request for the complete CEN0402 CSV and saves the response bytes unchanged under `data/raw/CEN0402/`. It does not filter the API response. One `manifest.jsonl` per raw-data folder records every request attempt, including successes, unchanged responses, HTTP errors, and transport failures. Error entries include the full response headers and body; the body is stored as readable UTF-8 text and lossless Base64. Successful entries record the full-dataset scope, UTC request time, response metadata, and SHA-256 hash. If the same dataset returns identical bytes, the existing raw file is reused and the check is recorded in the manifest.
 
-The filters are configurable with command-line arguments. Czech labels in the configuration are source values used to match the CSV; the code comments and documentation are in English. Geography is retained at all levels in the raw response so the preparation step can select regions or districts later.
+Czech labels in the configuration are source values used to match the CSV; the code comments and documentation are in English. Geography and other dimensions are retained at all levels in the raw response. Apply filters with command-line arguments in the preparation step.
 
 ## Prepare a regional file
 

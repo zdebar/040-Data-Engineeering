@@ -1,22 +1,27 @@
 """Coverage map:
 - URL query encoding and existing queries: test_build_url_encodes_and_appends_query_parameters
 - Request method, body, headers, and exact response bytes: test_request_bytes_returns_response_without_changing_content
+- Full HTTP error status, headers, and body are surfaced: test_request_bytes_exposes_full_http_error
 - New raw snapshot and manifest metadata: test_store_snapshot_preserves_bytes_and_records_source_and_time
 - Identical response reuse and repeated manifest entry: test_store_snapshot_reuses_identical_response_for_same_selection
 - Changed response or selection creates a separate immutable file: test_store_snapshot_separates_changed_content_and_selection
 - Invalid manifest lines do not hide valid entries: test_read_manifest_entries_skips_invalid_lines
+- Failed transport attempt gets its own manifest entry: test_request_failure_is_recorded_without_a_response
 - Generic config builds a request and records its body identity: test_generic_request_from_config_uses_configured_request
 """
 
 from __future__ import annotations
 
 import hashlib
+from email.message import Message
+from io import BytesIO
 import json
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest.mock import MagicMock, patch
 
 
@@ -65,6 +70,29 @@ class RequestBytesTests(unittest.TestCase):
         self.assertEqual(result.content, response_body)
         self.assertEqual(result.status_code, 206)
         self.assertEqual(result.content_type, "application/octet-stream")
+
+    @patch("api.downloader.urlopen")
+    def test_request_bytes_exposes_full_http_error(
+        self, mocked_urlopen: MagicMock
+    ) -> None:
+        body = b'{"message":"dataset route unavailable"}'
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        mocked_urlopen.side_effect = HTTPError(
+            "https://example.test/data", 404, "Not Found", headers, BytesIO(body)
+        )
+
+        with self.assertRaises(downloader.ApiRequestError) as raised:
+            downloader.request_bytes("https://example.test/data", method="POST")
+
+        self.assertIn("HTTP status: 404", str(raised.exception))
+        self.assertIn(body.decode("utf-8"), str(raised.exception))
+        response = raised.exception.response
+        if response is None:
+            self.fail("The HTTP error should include its response.")
+        self.assertEqual(response.content, body)
+        response_headers = response.headers or {}
+        self.assertEqual(response_headers.get("Content-Type"), "application/json")
 
 
 class SnapshotStorageTests(unittest.TestCase):
@@ -134,6 +162,38 @@ class SnapshotStorageTests(unittest.TestCase):
 
         self.assertEqual(downloader.read_manifest_entries(manifest_path), [{"valid": True}])
 
+    @patch(
+        "api.downloader.request_bytes",
+        side_effect=downloader.ApiRequestError(
+            "https://example.test/data", "GET", "Network error: timed out"
+        ),
+    )
+    def test_request_failure_is_recorded_without_a_response(
+        self, mocked_request: MagicMock
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            raw_dir = Path(temp_dir)
+            with self.assertRaises(downloader.ApiRequestError):
+                downloader.request_and_record_failures(
+                    raw_dir=raw_dir,
+                    name="sample",
+                    url="https://example.test/data",
+                    method="GET",
+                    headers=None,
+                    body=None,
+                    selection={"period": 2025},
+                    timeout_seconds=1,
+                )
+
+            entries = downloader.read_manifest_entries(raw_dir / "manifest.jsonl")
+
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["status"], "failed")
+        self.assertIsNone(entries[0]["http_status"])
+        self.assertIsNone(entries[0]["response_body_text"])
+        self.assertTrue(entries[0]["request_id"])
+        mocked_request.assert_called_once()
+
 
 class GenericRequestTests(unittest.TestCase):
     @patch("api.downloader.request_bytes")
@@ -169,6 +229,7 @@ class GenericRequestTests(unittest.TestCase):
             )
             self.assertTrue(result.path.is_file())
             entry = downloader.read_manifest_entries(raw_dir / "manifest.jsonl")[0]
+            self.assertTrue(entry["request_id"])
             self.assertEqual(entry["selection"]["group"], "A-B")
             self.assertEqual(
                 entry["selection"]["request_body_sha256"],

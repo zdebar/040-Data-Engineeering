@@ -3,47 +3,17 @@
   "dataset_code": "CEN0402",
   "dataset_version": 1,
   "api": {
-    "url_template": "https://data.csu.gov.cz/api/dotaz/v1/data/sady/{dataset_code}/vlastni",
-    "method": "POST",
+    "url_template": "https://data.csu.gov.cz/api/dotaz/v1/data/sady/{dataset_code}",
+    "method": "GET",
     "query_params": {
       "format": "CSV",
       "kodZvlast": "true"
     },
     "headers": {
-      "Accept": "application/json",
-      "Accept-Language": "cs",
-      "Content-Type": "application/json"
+      "Accept": "text/csv",
+      "Accept-Language": "cs"
     },
     "timeout_seconds": 60
-  },
-  "selection": {
-    "indicator": {
-      "dimension": "IndicatorType",
-      "code": "7432"
-    },
-    "property_type": {
-      "dimension": "REPRCENNEM",
-      "codes": {
-        "flats": "10602",
-        "houses": "10302"
-      }
-    },
-    "size_group": {
-      "dimension": "VELSKUPOBC",
-      "codes": {
-        "total": "0",
-        "under_2000": "399999632000000",
-        "2000_9999": "432000641000000",
-        "10000_49999": "441000645000000",
-        "50000_plus": "445000799999000"
-      }
-    },
-    "period_dimension": "CAS1R3R1",
-    "geography_dimensions": [
-      "Uz023h22.STAT",
-      "Uz023h22.KRAJ",
-      "Uz023h22.OKRES"
-    ]
   },
   "csv_columns": {
     "value": "Hodnota",

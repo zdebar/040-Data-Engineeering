@@ -1,15 +1,12 @@
 """Coverage map:
-- Inclusive year selection, configured dimensions, and all geographies: test_build_selection_builds_expected_request
-- Both property types: test_build_selection_can_select_both_property_types
-- Reversed range and unknown filter keys: test_build_selection_rejects_invalid_selection_values
 - UTF-8 BOM in a valid CSV: test_validate_csv_accepts_utf8_bom
 - Empty, non-CSV, missing-column, and invalid-encoding responses: test_validate_csv_rejects_invalid_responses
-- Configured API request and raw-storage handoff without network access: test_main_sends_configured_request_and_stores_response
+- Complete-dataset GET and raw-storage handoff without network access: test_main_sends_full_dataset_get_and_stores_response
+- HTTP error body is printed and recorded in the request manifest: test_main_prints_and_records_http_error_response
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
 import json
@@ -25,72 +22,6 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from sources import csu_datastat  # noqa: E402
 from api import downloader  # noqa: E402
-
-
-class DataStatSelectionTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.config = json.loads(
-            (PROJECT_ROOT / "config" / "csu_cen0402.json").read_text(encoding="utf-8")
-        )
-
-    def test_build_selection_builds_expected_request(self) -> None:
-        args = argparse.Namespace(
-            property_type="flats",
-            from_year=2020,
-            to_year=2021,
-            size_group="total",
-        )
-
-        request_body, selected = csu_datastat.build_selection(self.config, args)
-
-        dimensions = {item["kodDimenze"]: item["filtr"] for item in request_body["sloupce"]}
-        self.assertEqual(selected["from_year"], 2020)
-        self.assertEqual(selected["to_year"], 2021)
-        self.assertEqual(
-            dimensions[self.config["selection"]["period_dimension"]],
-            [{"zobrazitPolozky": ["2020", "2021"]}],
-        )
-        self.assertEqual(
-            dimensions[self.config["selection"]["property_type"]["dimension"]],
-            [{"zobrazitPolozky": ["10602"]}],
-        )
-        for geography_dimension in self.config["selection"]["geography_dimensions"]:
-            self.assertEqual(dimensions[geography_dimension], [])
-
-    def test_build_selection_can_select_both_property_types(self) -> None:
-        args = argparse.Namespace(
-            property_type="both", from_year=2020, to_year=2020, size_group="total"
-        )
-
-        request_body, selected = csu_datastat.build_selection(self.config, args)
-
-        property_dimension = self.config["selection"]["property_type"]["dimension"]
-        properties = next(
-            item["filtr"] for item in request_body["sloupce"]
-            if item["kodDimenze"] == property_dimension
-        )
-        self.assertEqual(
-            properties,
-            [{"zobrazitPolozky": list(self.config["selection"]["property_type"]["codes"].values())}],
-        )
-        self.assertEqual(selected["property_type"], "both")
-
-    def test_build_selection_rejects_invalid_selection_values(self) -> None:
-        invalid_args = [
-            argparse.Namespace(
-                property_type="flats", from_year=2021, to_year=2020, size_group="total"
-            ),
-            argparse.Namespace(
-                property_type="boats", from_year=2020, to_year=2021, size_group="total"
-            ),
-            argparse.Namespace(
-                property_type="flats", from_year=2020, to_year=2021, size_group="unknown"
-            ),
-        ]
-        for args in invalid_args:
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                csu_datastat.build_selection(self.config, args)
 
 
 class DataStatCsvValidationTests(unittest.TestCase):
@@ -110,7 +41,7 @@ class DataStatCsvValidationTests(unittest.TestCase):
 
 
 class DataStatCommandTests(unittest.TestCase):
-    def test_main_sends_configured_request_and_stores_response(self) -> None:
+    def test_main_sends_full_dataset_get_and_stores_response(self) -> None:
         config = json.loads(
             (PROJECT_ROOT / "config" / "csu_cen0402.json").read_text(encoding="utf-8")
         )
@@ -125,16 +56,13 @@ class DataStatCommandTests(unittest.TestCase):
                 "csu_datastat.py",
                 "--config",
                 str(config_path),
-                "--property-type",
-                "houses",
-                "--from-year",
-                "2020",
-                "--to-year",
-                "2021",
             ]
             with (
                 patch("sys.argv", arguments),
-                patch("sources.csu_datastat.request_bytes", return_value=response) as request,
+                patch(
+                    "sources.csu_datastat.request_and_record_failures",
+                    return_value=(response, "request-id"),
+                ) as request,
                 patch("sources.csu_datastat.store_snapshot", return_value=stored) as store,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -142,19 +70,61 @@ class DataStatCommandTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         request_kwargs = request.call_args.kwargs
-        self.assertIn("/sady/CEN0402/vlastni?", request_kwargs["url"])
-        self.assertIn("verzeSady=1", request_kwargs["url"])
-        self.assertEqual(request_kwargs["method"], "POST")
-        request_body = json.loads(request_kwargs["body"])
-        selected_property_dimension = config["selection"]["property_type"]["dimension"]
-        selected_property = next(
-            dimension["filtr"]
-            for dimension in request_body["sloupce"]
-            if dimension["kodDimenze"] == selected_property_dimension
-        )
-        self.assertEqual(selected_property, [{"zobrazitPolozky": ["10302"]}])
+        self.assertIn("/data/sady/CEN0402?", request_kwargs["url"])
+        self.assertIn("format=CSV", request_kwargs["url"])
+        self.assertIn("kodZvlast=true", request_kwargs["url"])
+        self.assertIn("verze=1", request_kwargs["url"])
+        self.assertNotIn("verzeSady", request_kwargs["url"])
+        self.assertEqual(request_kwargs["method"], "GET")
+        self.assertIsNone(request_kwargs["body"])
         self.assertEqual(store.call_args.kwargs["raw_dir"], Path(temp_dir) / "raw")
         self.assertEqual(store.call_args.kwargs["response"].content, response.content)
+        self.assertEqual(store.call_args.kwargs["request_id"], "request-id")
+        self.assertEqual(store.call_args.kwargs["selection"]["scope"], "complete_dataset")
+
+    def test_main_prints_and_records_http_error_response(self) -> None:
+        config = json.loads(
+            (PROJECT_ROOT / "config" / "csu_cen0402.json").read_text(encoding="utf-8")
+        )
+        body = b'{"error":"missing table route"}'
+        response = downloader.ApiResponse(
+            body,
+            404,
+            "application/json",
+            {"Content-Type": "application/json"},
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            raw_dir = Path(temp_dir) / "raw"
+            config["storage"]["raw_dir"] = str(raw_dir)
+            config_path = Path(temp_dir) / "csu.json"
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            arguments = ["csu_datastat.py", "--config", str(config_path)]
+            api_error = downloader.ApiRequestError(
+                "https://data.csu.gov.cz/api/dotaz/v1/data/sady/CEN0402?format=CSV",
+                "GET",
+                "HTTP 404 Not Found",
+                response,
+            )
+            error_output = io.StringIO()
+            with (
+                patch("sys.argv", arguments),
+                patch("api.downloader.request_bytes", side_effect=api_error),
+                contextlib.redirect_stderr(error_output),
+            ):
+                result = csu_datastat.main()
+
+            entries = downloader.read_manifest_entries(raw_dir / "manifest.jsonl")
+
+        self.assertEqual(result, 1)
+        self.assertIn("HTTP status: 404", error_output.getvalue())
+        self.assertIn(body.decode("utf-8"), error_output.getvalue())
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["status"], "failed")
+        self.assertEqual(entries[0]["http_status"], 404)
+        self.assertEqual(entries[0]["response_body_text"], body.decode("utf-8"))
+        self.assertEqual(
+            entries[0]["response_body_base64"], "eyJlcnJvciI6Im1pc3NpbmcgdGFibGUgcm91dGUifQ=="
+        )
 
 
 if __name__ == "__main__":

@@ -134,10 +134,11 @@ class HousingPricesTests(unittest.TestCase):
             for index, content in enumerate(invalid_csv):
                 input_path = Path(temp_dir) / f"invalid-{index}.csv"
                 output_path = Path(temp_dir) / f"output-{index}.csv"
+                args = self.args()
                 input_path.write_bytes(content)
                 with self.subTest(content=content), self.assertRaises(ValueError):
                     housing_prices.prepare_csv(
-                        input_path, output_path, self.args(), self.config
+                        input_path, output_path, args, self.config
                     )
 
     def test_newest_raw_file_selects_most_recent_and_reports_missing(self) -> None:
